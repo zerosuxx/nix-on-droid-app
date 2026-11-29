@@ -158,7 +158,8 @@ public final class PeerimeterVpnIpcServer {
                         result = PeerimeterVpnController.status(context);
                         break;
                     case "STOP":
-                        result = PeerimeterVpnController.stop(request.optString("network_id", ""));
+                        result = PeerimeterVpnController.stop(request.optString("network_id", ""),
+                                request.optString("session_id", ""));
                         break;
                     default:
                         throw new PeerimeterVpnController.RequestException(
