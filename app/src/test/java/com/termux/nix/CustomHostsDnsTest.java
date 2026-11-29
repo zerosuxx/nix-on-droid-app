@@ -12,6 +12,7 @@ import java.util.Arrays;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 public class CustomHostsDnsTest {
 
@@ -129,9 +130,12 @@ public class CustomHostsDnsTest {
         CustomHostsDns resolver = new CustomHostsDns(hosts);
         byte[] firstAnswer = resolver.answer(query("peer.home", 1));
         long originalModified = hosts.lastModified();
+        long originalLength = hosts.length();
 
         Files.write(hosts.toPath(), "192.0.2.11 peer.home\n".getBytes(StandardCharsets.UTF_8));
-        hosts.setLastModified(originalModified);
+        assertTrue(hosts.setLastModified(originalModified));
+        assertEquals(originalLength, hosts.length());
+        assertEquals(originalModified, hosts.lastModified());
         Thread.sleep(1100);
 
         byte[] refreshed = resolver.answer(query("peer.home", 1));
@@ -140,6 +144,46 @@ public class CustomHostsDnsTest {
             Arrays.copyOfRange(refreshed, refreshed.length - 4, refreshed.length));
         assertArrayEquals(new byte[]{(byte) 192, 0, 2, 10},
             Arrays.copyOfRange(firstAnswer, firstAnswer.length - 4, firstAnswer.length));
+    }
+
+    @Test
+    public void ignoresSignedIpv4OctetsIncludingIpv6DottedTails() throws Exception {
+        File hosts = temporaryFolder.newFile("custom_hosts");
+        Files.write(hosts.toPath(), ("192.0.2.+10 signed-v4.home\n"
+            + "::ffff:192.0.2.+10 signed-v6.home\n").getBytes(StandardCharsets.UTF_8));
+        CustomHostsDns resolver = new CustomHostsDns(hosts);
+
+        assertNull(resolver.answer(query("signed-v4.home", 1)));
+        assertNull(resolver.answer(query("signed-v6.home", 28)));
+    }
+
+    @Test
+    public void forwardsQueriesThatDeclareUnparsedAnswerOrAuthorityRecords() throws Exception {
+        File hosts = temporaryFolder.newFile("custom_hosts");
+        Files.write(hosts.toPath(), "192.0.2.10 peer.home\n".getBytes(StandardCharsets.UTF_8));
+        CustomHostsDns resolver = new CustomHostsDns(hosts);
+        byte[] queryWithAnswer = query("peer.home", 1);
+        queryWithAnswer[7] = 1;
+        byte[] queryWithAuthority = query("peer.home", 1);
+        queryWithAuthority[9] = 1;
+
+        assertNull(resolver.answer(queryWithAnswer));
+        assertNull(resolver.answer(queryWithAuthority));
+    }
+
+    @Test
+    public void truncatedEdnsResponseReplacesOptionsWithEmptyOptRecord() {
+        byte[] query = queryWithEdnsOptions("peer.home");
+        int questionEnd = query.length - 17;
+
+        byte[] response = LocalDnsForwarder.errorResponse(query, 2, true);
+
+        assertEquals(questionEnd + 11, response.length);
+        assertEquals(1, u16(response, 10));
+        assertEquals(41, u16(response, questionEnd + 1));
+        assertEquals(1232, u16(response, questionEnd + 3));
+        assertEquals(0x8000, u16(response, questionEnd + 7));
+        assertEquals(0, u16(response, questionEnd + 9));
     }
 
     private static byte[] query(String hostname, int type) {
@@ -180,6 +224,23 @@ public class CustomHostsDnsTest {
         putU16(ednsQuery, offset + 3, 1232);
         if (dnssecOk) putU16(ednsQuery, offset + 7, 0x8000);
         putU16(ednsQuery, offset + 9, 0);
+        return ednsQuery;
+    }
+
+    private static byte[] queryWithEdnsOptions(String hostname) {
+        byte[] query = query(hostname, 1);
+        byte[] ednsQuery = Arrays.copyOf(query, query.length + 17);
+        ednsQuery[11] = 1;
+        int offset = query.length;
+        ednsQuery[offset] = 0;
+        putU16(ednsQuery, offset + 1, 41);
+        putU16(ednsQuery, offset + 3, 1232);
+        putU16(ednsQuery, offset + 7, 0x8000);
+        putU16(ednsQuery, offset + 9, 6);
+        putU16(ednsQuery, offset + 11, 10);
+        putU16(ednsQuery, offset + 13, 2);
+        ednsQuery[offset + 15] = (byte) 0xca;
+        ednsQuery[offset + 16] = (byte) 0xfe;
         return ednsQuery;
     }
 

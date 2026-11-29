@@ -76,7 +76,7 @@ final class CustomHostsDns {
         addresses = parsed;
         cachedModified = modified;
         cachedLength = length;
-        cachedAtNanos = now;
+        cachedAtNanos = System.nanoTime();
     }
 
     private static void addLine(Map<String, byte[]> entries, String line) {
@@ -103,15 +103,24 @@ final class CustomHostsDns {
         if (octets.length != 4) return null;
         byte[] parsed = new byte[4];
         for (int i = 0; i < octets.length; i++) {
+            if (!isAsciiDigits(octets[i])) return null;
             try {
                 int octet = Integer.parseInt(octets[i]);
-                if (octet < 0 || octet > 255 || octets[i].isEmpty()) return null;
+                if (octet > 255) return null;
                 parsed[i] = (byte) octet;
             } catch (NumberFormatException ignored) {
                 return null;
             }
         }
         return parsed;
+    }
+
+    private static boolean isAsciiDigits(String value) {
+        if (value.isEmpty()) return false;
+        for (int i = 0; i < value.length(); i++) {
+            if (value.charAt(i) < '0' || value.charAt(i) > '9') return false;
+        }
+        return true;
     }
 
     private static byte[] parseIpv6Address(String value) {
@@ -248,7 +257,8 @@ final class CustomHostsDns {
         @Nullable
         static Question parse(byte[] query) {
             if (query.length < HEADER_SIZE || (query[2] & 0x80) != 0
-                || (query[2] & 0x78) != 0 || readU16(query, 4) != 1) return null;
+                || (query[2] & 0x78) != 0 || readU16(query, 4) != 1
+                || readU16(query, 6) != 0 || readU16(query, 8) != 0) return null;
             StringBuilder name = new StringBuilder();
             int offset = HEADER_SIZE;
             while (offset < query.length) {
