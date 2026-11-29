@@ -42,17 +42,34 @@ public class CustomHostsDnsTest {
     }
 
     @Test
+    public void doesNotCaseFoldNonAsciiDnsLabelBytes() throws Exception {
+        File hosts = temporaryFolder.newFile("custom_hosts");
+        Files.write(hosts.toPath(), "192.0.2.10 é.home\n".getBytes(StandardCharsets.UTF_8));
+        CustomHostsDns resolver = new CustomHostsDns(hosts);
+
+        assertNull(resolver.answer(query("É.home", 1)));
+    }
+
+    @Test
     public void answersAAAAAndKeepsBothAddressFamilies() throws Exception {
         File hosts = temporaryFolder.newFile("custom_hosts");
         Files.write(hosts.toPath(), "192.0.2.10 peer.home\n2001:db8::10 peer.home\n"
             .getBytes(StandardCharsets.UTF_8));
         CustomHostsDns resolver = new CustomHostsDns(hosts);
 
-        byte[] answer = resolver.answer(query("peer.home", 28));
+        byte[] aQuery = query("peer.home", 1);
+        byte[] aAnswer = resolver.answer(aQuery);
+        assertArrayEquals(new byte[]{(byte) 192, 0, 2, 10},
+            Arrays.copyOfRange(aAnswer, aAnswer.length - 4, aAnswer.length));
 
-        assertEquals(28, u16(answer, query("peer.home", 28).length + 2));
-        assertEquals(16, u16(answer, query("peer.home", 28).length + 10));
-        assertEquals(16, answer.length - query("peer.home", 28).length - 12);
+        byte[] answerQuery = query("peer.home", 28);
+        byte[] answer = resolver.answer(answerQuery);
+
+        assertEquals(28, u16(answer, answerQuery.length + 2));
+        assertEquals(16, u16(answer, answerQuery.length + 10));
+        assertArrayEquals(new byte[]{0x20, 0x01, 0x0d, (byte) 0xb8, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0x10},
+            Arrays.copyOfRange(answer, answer.length - 16, answer.length));
     }
 
     @Test
@@ -84,15 +101,17 @@ public class CustomHostsDnsTest {
             + "dead:beef malformed.home\n").getBytes(StandardCharsets.UTF_8));
         assertNull(resolver.answer(query("malformed.home", 28)));
 
-        byte[] ednsQuery = queryWithEdns("peer.home", 1, false);
+        byte[] ednsQuery = queryWithEdnsOptions("peer.home");
         byte[] ednsAnswer = resolver.answer(ednsQuery);
         if (ednsAnswer == null) throw new AssertionError("matching EDNS query was not answered locally");
         assertEquals(1, u16(ednsAnswer, 10));
-        int optOffset = ednsQuery.length - 11 + 16;
+        int optOffset = ednsQuery.length - 17 + 16;
         assertEquals(0, ednsAnswer[optOffset] & 0xff);
         assertEquals(41, u16(ednsAnswer, optOffset + 1));
         assertEquals(1232, u16(ednsAnswer, optOffset + 3));
-        assertEquals(0, u16(ednsAnswer, optOffset + 9));
+        assertEquals(4, u16(ednsAnswer, optOffset + 9));
+        assertEquals(12, u16(ednsAnswer, optOffset + 11));
+        assertEquals(0, u16(ednsAnswer, optOffset + 13));
 
         byte[] dnssecAnswer = resolver.answer(queryWithEdns("peer.home", 1, true));
         assertEquals(0x8000, u16(dnssecAnswer, optOffset + 7));
@@ -172,18 +191,36 @@ public class CustomHostsDnsTest {
     }
 
     @Test
-    public void truncatedEdnsResponseReplacesOptionsWithEmptyOptRecord() {
+    public void truncatedEdnsResponsePreservesPaddingInEmptyOptRecord() {
         byte[] query = queryWithEdnsOptions("peer.home");
         int questionEnd = query.length - 17;
 
         byte[] response = LocalDnsForwarder.errorResponse(query, 2, true);
 
-        assertEquals(questionEnd + 11, response.length);
+        assertEquals(questionEnd + 15, response.length);
         assertEquals(1, u16(response, 10));
         assertEquals(41, u16(response, questionEnd + 1));
         assertEquals(1232, u16(response, questionEnd + 3));
         assertEquals(0x8000, u16(response, questionEnd + 7));
-        assertEquals(0, u16(response, questionEnd + 9));
+        assertEquals(4, u16(response, questionEnd + 9));
+        assertEquals(12, u16(response, questionEnd + 11));
+        assertEquals(0, u16(response, questionEnd + 13));
+    }
+
+    @Test
+    public void trimsOnlyPaddingFromOversizedAndroidRawQuery() {
+        byte[] query = queryWithLargePadding("peer.home", 4096);
+        byte[] fitted = LocalDnsForwarder.fitAndroidRawQuery(query);
+        int optOffset = query("peer.home", 1).length;
+
+        assertEquals(3000, fitted.length);
+        assertArrayEquals(Arrays.copyOf(query, optOffset), Arrays.copyOf(fitted, optOffset));
+        assertEquals(1, u16(fitted, 10));
+        assertEquals(41, u16(fitted, optOffset + 1));
+        int dataLength = u16(fitted, optOffset + 9);
+        assertEquals(fitted.length - optOffset - 11, dataLength);
+        assertEquals(12, u16(fitted, optOffset + 11));
+        assertEquals(dataLength - 4, u16(fitted, optOffset + 13));
     }
 
     private static byte[] query(String hostname, int type) {
@@ -234,14 +271,29 @@ public class CustomHostsDnsTest {
         int offset = query.length;
         ednsQuery[offset] = 0;
         putU16(ednsQuery, offset + 1, 41);
-        putU16(ednsQuery, offset + 3, 1232);
+        putU16(ednsQuery, offset + 3, 4096);
         putU16(ednsQuery, offset + 7, 0x8000);
         putU16(ednsQuery, offset + 9, 6);
-        putU16(ednsQuery, offset + 11, 10);
+        putU16(ednsQuery, offset + 11, 12);
         putU16(ednsQuery, offset + 13, 2);
-        ednsQuery[offset + 15] = (byte) 0xca;
-        ednsQuery[offset + 16] = (byte) 0xfe;
+        ednsQuery[offset + 15] = 0;
+        ednsQuery[offset + 16] = 0;
         return ednsQuery;
+    }
+
+    private static byte[] queryWithLargePadding(String hostname, int messageLength) {
+        byte[] query = query(hostname, 1);
+        int paddingLength = messageLength - query.length - 15;
+        byte[] paddedQuery = Arrays.copyOf(query, messageLength);
+        paddedQuery[11] = 1;
+        int offset = query.length;
+        paddedQuery[offset] = 0;
+        putU16(paddedQuery, offset + 1, 41);
+        putU16(paddedQuery, offset + 3, 4096);
+        putU16(paddedQuery, offset + 9, paddingLength + 4);
+        putU16(paddedQuery, offset + 11, 12);
+        putU16(paddedQuery, offset + 13, paddingLength);
+        return paddedQuery;
     }
 
     private static int u16(byte[] bytes, int offset) {

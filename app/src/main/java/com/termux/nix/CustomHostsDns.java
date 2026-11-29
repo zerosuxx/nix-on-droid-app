@@ -9,7 +9,6 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
@@ -178,13 +177,23 @@ final class CustomHostsDns {
     }
 
     private static String normalizeName(String name) {
-        String normalized = name.toLowerCase(Locale.ROOT);
+        StringBuilder normalizedName = new StringBuilder(name.length());
+        for (int i = 0; i < name.length(); i++) {
+            char value = name.charAt(i);
+            normalizedName.append(value >= 'A' && value <= 'Z' ? (char) (value + ('a' - 'A')) : value);
+        }
+        String normalized = normalizedName.toString();
         while (normalized.endsWith(".")) normalized = normalized.substring(0, normalized.length() - 1);
         return normalized;
     }
 
     private static byte[] response(byte[] query, Question question, byte[] address) {
-        int optSize = question.edns ? 11 : 0;
+        int baseSize = question.end + 12 + address.length + (question.edns ? 11 : 0);
+        int maxUdpSize = Math.min(LocalDnsForwarder.MAX_UDP_PAYLOAD_SIZE,
+            Math.max(512, question.requestedUdpPayloadSize));
+        boolean includePadding = question.edns && question.paddingRequested
+            && baseSize + 4 <= maxUdpSize;
+        int optSize = question.edns ? 11 + (includePadding ? 4 : 0) : 0;
         byte[] result = new byte[question.end + 12 + address.length + optSize];
         System.arraycopy(query, 0, result, 0, question.end);
 
@@ -213,12 +222,17 @@ final class CustomHostsDns {
             result[offset++] = 0;
             writeU16(result, offset, 41);
             offset += 2;
-            writeU16(result, offset, question.udpPayloadSize);
+            writeU16(result, offset, LocalDnsForwarder.MAX_UDP_PAYLOAD_SIZE);
             offset += 2;
             offset += 2; // Zero extended rcode and version.
             writeU16(result, offset, question.dnssecOk ? 0x8000 : 0);
             offset += 2;
-            writeU16(result, offset, 0);
+            writeU16(result, offset, includePadding ? 4 : 0);
+            offset += 2;
+            if (includePadding) {
+                writeU16(result, offset, 12);
+                writeU16(result, offset + 2, 0);
+            }
         }
         return result;
     }
@@ -241,17 +255,20 @@ final class CustomHostsDns {
         final int dnsClass;
         final int end;
         final boolean edns;
-        final int udpPayloadSize;
+        final int requestedUdpPayloadSize;
         final boolean dnssecOk;
+        final boolean paddingRequested;
 
-        Question(String name, int type, int dnsClass, int end, boolean edns, int udpPayloadSize, boolean dnssecOk) {
+        Question(String name, int type, int dnsClass, int end, boolean edns,
+            int requestedUdpPayloadSize, boolean dnssecOk, boolean paddingRequested) {
             this.name = name;
             this.type = type;
             this.dnsClass = dnsClass;
             this.end = end;
             this.edns = edns;
-            this.udpPayloadSize = udpPayloadSize;
+            this.requestedUdpPayloadSize = requestedUdpPayloadSize;
             this.dnssecOk = dnssecOk;
+            this.paddingRequested = paddingRequested;
         }
 
         @Nullable
@@ -270,7 +287,7 @@ final class CustomHostsDns {
                     if (additionalCount == 0) {
                         if (end != query.length) return null;
                         return new Question(name.toString(), readU16(query, offset),
-                            readU16(query, offset + 2), end, false, 0, false);
+                            readU16(query, offset + 2), end, false, 0, false, false);
                     }
                     if (additionalCount != 1) return null;
                     int record = end;
@@ -280,7 +297,8 @@ final class CustomHostsDns {
                     if (record + 11 + dataLength != query.length || !validOptData(query, record + 11, dataLength)) return null;
                     return new Question(name.toString(), readU16(query, offset),
                         readU16(query, offset + 2), end, true, readU16(query, record + 3),
-                        (readU16(query, record + 7) & 0x8000) != 0);
+                        (readU16(query, record + 7) & 0x8000) != 0,
+                        hasPaddingOption(query, record + 11, dataLength));
                 }
                 if ((length & 0xc0) != 0 || length > 63 || offset + length > query.length) return null;
                 if (name.length() > 0) name.append('.');
@@ -297,6 +315,17 @@ final class CustomHostsDns {
 
         private static int readU16(byte[] bytes, int offset) {
             return ((bytes[offset] & 0xff) << 8) | (bytes[offset + 1] & 0xff);
+        }
+
+        private static boolean hasPaddingOption(byte[] query, int offset, int length) {
+            int end = offset + length;
+            while (offset < end) {
+                int optionCode = readU16(query, offset);
+                int optionLength = readU16(query, offset + 2);
+                if (optionCode == 12) return true;
+                offset += 4 + optionLength;
+            }
+            return false;
         }
 
         private static boolean validOptData(byte[] query, int offset, int length) {

@@ -67,6 +67,12 @@ public final class LocalDnsForwarder {
     private static final int HEADER_SIZE = 12;
     /** Largest UDP answer a client without EDNS accepts (RFC 1035). */
     private static final int MAX_PLAIN_UDP_SIZE = 512;
+    /** Advertised server receive limit, chosen to avoid fragmentation on common IPv6 paths. */
+    static final int MAX_UDP_PAYLOAD_SIZE = 1232;
+    /** Leave room for netd's command framing and base64 expansion around raw DNS requests. */
+    private static final int MAX_ANDROID_RAW_QUERY_SIZE = 3_000;
+    private static final int LISTENER_RETRY_INITIAL_MS = 1_000;
+    private static final int LISTENER_RETRY_MAX_MS = 30_000;
     private static final int MAX_TCP_CLIENTS = 32;
     private static final int MAX_IN_FLIGHT_QUERIES = 128;
     private static final int RCODE_SERVFAIL = 2;
@@ -84,8 +90,12 @@ public final class LocalDnsForwarder {
 
     private static boolean sUdpStarting;
     private static boolean sUdpReady;
+    private static boolean sUdpRetryScheduled;
+    private static int sUdpRetryDelayMs = LISTENER_RETRY_INITIAL_MS;
     private static boolean sTcpStarting;
     private static boolean sTcpReady;
+    private static boolean sTcpRetryScheduled;
+    private static int sTcpRetryDelayMs = LISTENER_RETRY_INITIAL_MS;
 
     private LocalDnsForwarder() {}
 
@@ -102,14 +112,46 @@ public final class LocalDnsForwarder {
             Logger.logInfo(LOG_TAG, "Not started: DnsResolver needs Android 10 or newer");
             return;
         }
-        if (!sUdpStarting && !sUdpReady) {
-            sUdpStarting = true;
-            new Thread(LocalDnsForwarder::serveUdp, "dns-forwarder-udp").start();
-        }
-        if (!sTcpStarting && !sTcpReady) {
-            sTcpStarting = true;
-            new Thread(LocalDnsForwarder::serveTcp, "dns-forwarder-tcp").start();
-        }
+        startUdpIfNeeded();
+        startTcpIfNeeded();
+    }
+
+    private static synchronized void startUdpIfNeeded() {
+        if (sUdpStarting || sUdpReady) return;
+        sUdpStarting = true;
+        new Thread(LocalDnsForwarder::serveUdp, "dns-forwarder-udp").start();
+    }
+
+    private static synchronized void startTcpIfNeeded() {
+        if (sTcpStarting || sTcpReady) return;
+        sTcpStarting = true;
+        new Thread(LocalDnsForwarder::serveTcp, "dns-forwarder-tcp").start();
+    }
+
+    private static synchronized void scheduleUdpRetry() {
+        if (sUdpRetryScheduled) return;
+        sUdpRetryScheduled = true;
+        int delayMs = sUdpRetryDelayMs;
+        sUdpRetryDelayMs = Math.min(LISTENER_RETRY_MAX_MS, delayMs * 2);
+        TIMEOUT_EXECUTOR.schedule(() -> {
+            synchronized (LocalDnsForwarder.class) {
+                sUdpRetryScheduled = false;
+            }
+            startUdpIfNeeded();
+        }, delayMs, TimeUnit.MILLISECONDS);
+    }
+
+    private static synchronized void scheduleTcpRetry() {
+        if (sTcpRetryScheduled) return;
+        sTcpRetryScheduled = true;
+        int delayMs = sTcpRetryDelayMs;
+        sTcpRetryDelayMs = Math.min(LISTENER_RETRY_MAX_MS, delayMs * 2);
+        TIMEOUT_EXECUTOR.schedule(() -> {
+            synchronized (LocalDnsForwarder.class) {
+                sTcpRetryScheduled = false;
+            }
+            startTcpIfNeeded();
+        }, delayMs, TimeUnit.MILLISECONDS);
     }
 
     @RequiresApi(api = Build.VERSION_CODES.Q)
@@ -118,6 +160,7 @@ public final class LocalDnsForwarder {
             synchronized (LocalDnsForwarder.class) {
                 sUdpReady = true;
                 sUdpStarting = false;
+                sUdpRetryDelayMs = LISTENER_RETRY_INITIAL_MS;
             }
             Logger.logInfo(LOG_TAG, "Listening on udp 127.0.0.1:" + PORT);
             byte[] buffer = new byte[65535];
@@ -147,6 +190,7 @@ public final class LocalDnsForwarder {
                 sUdpReady = false;
                 sUdpStarting = false;
             }
+            scheduleUdpRetry();
         }
     }
 
@@ -157,6 +201,7 @@ public final class LocalDnsForwarder {
             synchronized (LocalDnsForwarder.class) {
                 sTcpReady = true;
                 sTcpStarting = false;
+                sTcpRetryDelayMs = LISTENER_RETRY_INITIAL_MS;
             }
             Logger.logInfo(LOG_TAG, "Listening on tcp 127.0.0.1:" + PORT);
             while (true) {
@@ -186,6 +231,7 @@ public final class LocalDnsForwarder {
                 sTcpReady = false;
                 sTcpStarting = false;
             }
+            scheduleTcpRetry();
         }
     }
 
@@ -203,13 +249,21 @@ public final class LocalDnsForwarder {
                 resolve(query, result::offer);
                 byte[] answer = result.poll(TCP_TIMEOUT_MS, TimeUnit.MILLISECONDS);
                 if (answer == null) return;
-                ScheduledFuture<?> writeTimeout = TIMEOUT_EXECUTOR.schedule(
-                    () -> closeTcpClient(socket), TCP_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+                if (answer.length >= HEADER_SIZE && (answer[2] & 0x02) != 0) {
+                    // Android's raw resolver may return a truncated response even after its
+                    // upstream TCP retry. We cannot safely retry on the same network here.
+                    answer = errorResponse(query, RCODE_SERVFAIL, false);
+                }
+                AtomicBoolean writeCompleted = new AtomicBoolean();
+                ScheduledFuture<?> writeTimeout = TIMEOUT_EXECUTOR.schedule(() -> {
+                    if (writeCompleted.compareAndSet(false, true)) closeTcpClient(socket);
+                }, TCP_TIMEOUT_MS, TimeUnit.MILLISECONDS);
                 try {
                     out.writeShort(answer.length);
                     out.write(answer);
                     out.flush();
                 } finally {
+                    writeCompleted.set(true);
                     writeTimeout.cancel(false);
                 }
             }
@@ -312,7 +366,12 @@ public final class LocalDnsForwarder {
         }
 
         try {
-            DnsResolver.getInstance().rawQuery(null, query, DnsResolver.FLAG_EMPTY, executor,
+            byte[] resolverQuery = fitAndroidRawQuery(query);
+            if (resolverQuery == null) {
+                callback.onAnswer(errorResponse(query, RCODE_SERVFAIL, false));
+                return;
+            }
+            DnsResolver.getInstance().rawQuery(null, resolverQuery, DnsResolver.FLAG_EMPTY, executor,
                 cancellationSignal,
                 new DnsResolver.Callback<byte[]>() {
                     @Override
@@ -336,7 +395,7 @@ public final class LocalDnsForwarder {
     private static int advertisedUdpPayloadSize(@NonNull byte[] message) {
         OptRecord opt = findOptRecord(message);
         return opt == null ? MAX_PLAIN_UDP_SIZE
-            : Math.max(MAX_PLAIN_UDP_SIZE, opt.udpPayloadSize);
+            : Math.min(MAX_UDP_PAYLOAD_SIZE, Math.max(MAX_PLAIN_UDP_SIZE, opt.udpPayloadSize));
     }
 
     @Nullable
@@ -368,7 +427,25 @@ public final class LocalDnsForwarder {
             if (recordEnd > message.length) return null;
             if (type == 41) {
                 boolean dnssecOk = (readUnsignedShort(message, nameEnd + 6) & 0x8000) != 0;
-                return new OptRecord(payloadSize, dnssecOk);
+                int dataOffset = nameEnd + 10;
+                int dataEnd = dataOffset + dataLength;
+                int optionOffset = dataOffset;
+                int paddingOptionOffset = -1;
+                int paddingLength = 0;
+                while (optionOffset < dataEnd) {
+                    if (optionOffset + 4 > dataEnd) return null;
+                    int optionCode = readUnsignedShort(message, optionOffset);
+                    int optionLength = readUnsignedShort(message, optionOffset + 2);
+                    if (optionOffset + 4 + optionLength > dataEnd) return null;
+                    if (optionCode == 12) {
+                        if (paddingOptionOffset >= 0) return null;
+                        paddingOptionOffset = optionOffset;
+                        paddingLength = optionLength;
+                    }
+                    optionOffset += 4 + optionLength;
+                }
+                return new OptRecord(payloadSize, dnssecOk, paddingOptionOffset,
+                    paddingLength, nameEnd + 8, dataLength);
             }
             offset = recordEnd;
         }
@@ -378,10 +455,19 @@ public final class LocalDnsForwarder {
     private static final class OptRecord {
         final int udpPayloadSize;
         final boolean dnssecOk;
+        final int paddingOptionOffset;
+        final int paddingLength;
+        final int rdLengthOffset;
+        final int rdLength;
 
-        OptRecord(int udpPayloadSize, boolean dnssecOk) {
+        OptRecord(int udpPayloadSize, boolean dnssecOk, int paddingOptionOffset,
+            int paddingLength, int rdLengthOffset, int rdLength) {
             this.udpPayloadSize = udpPayloadSize;
             this.dnssecOk = dnssecOk;
+            this.paddingOptionOffset = paddingOptionOffset;
+            this.paddingLength = paddingLength;
+            this.rdLengthOffset = rdLengthOffset;
+            this.rdLength = rdLength;
         }
     }
 
@@ -422,7 +508,10 @@ public final class LocalDnsForwarder {
         Integer questionEnd = questionEnd(query);
         int responseEnd = questionEnd != null ? questionEnd : HEADER_SIZE;
         OptRecord opt = findOptRecord(query);
-        byte[] response = new byte[responseEnd + (opt == null ? 0 : 11)];
+        boolean includePadding = opt != null && opt.paddingOptionOffset >= 0
+            && responseEnd + 15 <= Math.min(MAX_UDP_PAYLOAD_SIZE,
+                Math.max(MAX_PLAIN_UDP_SIZE, opt.udpPayloadSize));
+        byte[] response = new byte[responseEnd + (opt == null ? 0 : 11 + (includePadding ? 4 : 0))];
         System.arraycopy(query, 0, response, 0, responseEnd);
         // QR, keep opcode and RD, set TC if asked; RA plus the rcode.
         response[2] = (byte) (0x80 | (query[2] & 0x79) | (truncated ? 0x02 : 0));
@@ -439,11 +528,56 @@ public final class LocalDnsForwarder {
             response[offset] = 0;
             response[offset + 1] = 0;
             response[offset + 2] = 41;
-            response[offset + 3] = (byte) (opt.udpPayloadSize >>> 8);
-            response[offset + 4] = (byte) opt.udpPayloadSize;
+            response[offset + 3] = (byte) (MAX_UDP_PAYLOAD_SIZE >>> 8);
+            response[offset + 4] = (byte) MAX_UDP_PAYLOAD_SIZE;
             response[offset + 7] = (byte) (opt.dnssecOk ? 0x80 : 0);
+            if (includePadding) {
+                response[offset + 10] = 4;
+                response[offset + 11] = 0;
+                response[offset + 12] = 12;
+                response[offset + 13] = 0;
+                response[offset + 14] = 0;
+            }
         }
         return response;
+    }
+
+    @Nullable
+    static byte[] fitAndroidRawQuery(@NonNull byte[] query) {
+        if (query.length <= MAX_ANDROID_RAW_QUERY_SIZE) return query;
+        if (readUnsignedShort(query, 4) != 1 || readUnsignedShort(query, 6) != 0
+            || readUnsignedShort(query, 8) != 0 || readUnsignedShort(query, 10) != 1) return null;
+        OptRecord opt = findOptRecord(query);
+        if (opt == null || opt.paddingOptionOffset < 0) return null;
+        int excess = query.length - MAX_ANDROID_RAW_QUERY_SIZE;
+        int optionSize = opt.paddingLength + 4;
+        if (excess > optionSize) return null;
+
+        boolean removePaddingOption = excess > opt.paddingLength;
+        int bytesRemoved = removePaddingOption ? optionSize : excess;
+        int dataOffset = opt.paddingOptionOffset + 4;
+        int removedFromData = removePaddingOption ? opt.paddingLength : bytesRemoved;
+        int newPaddingLength = removePaddingOption ? -1 : opt.paddingLength - removedFromData;
+        byte[] fitted = new byte[query.length - bytesRemoved];
+        if (removePaddingOption) {
+            System.arraycopy(query, 0, fitted, 0, opt.paddingOptionOffset);
+            int suffixOffset = opt.paddingOptionOffset + optionSize;
+            System.arraycopy(query, suffixOffset, fitted, opt.paddingOptionOffset,
+                query.length - suffixOffset);
+        } else {
+            System.arraycopy(query, 0, fitted, 0, dataOffset + newPaddingLength);
+            int suffixOffset = dataOffset + opt.paddingLength;
+            System.arraycopy(query, suffixOffset, fitted, dataOffset + newPaddingLength,
+                query.length - suffixOffset);
+            writeUnsignedShort(fitted, opt.paddingOptionOffset + 2, newPaddingLength);
+        }
+        writeUnsignedShort(fitted, opt.rdLengthOffset, opt.rdLength - bytesRemoved);
+        return fitted;
+    }
+
+    private static void writeUnsignedShort(@NonNull byte[] message, int offset, int value) {
+        message[offset] = (byte) (value >>> 8);
+        message[offset + 1] = (byte) value;
     }
 
     /** End offset of the single question (QNAME, QTYPE, QCLASS), or null if malformed. */
