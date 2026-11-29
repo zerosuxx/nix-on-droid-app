@@ -114,6 +114,12 @@
                 android:resource="@xml/shortcuts" />
         </activity>
 
+        <activity
+            android:name="com.termux.nix.PeerimeterVpnConsentActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <activity-alias
             android:name=".HomeActivity"
             android:exported="true"
@@ -234,6 +240,10 @@
 
         <service
             android:name=".app.TermuxService"
+            android:exported="false" />
+
+        <service
+            android:name="com.termux.nix.PeerimeterVpnForegroundService"
             android:exported="false" />
 
         <!-- NIX-ON-DROID: Built-in Termux:API components (ported from the Termux:API app). -->

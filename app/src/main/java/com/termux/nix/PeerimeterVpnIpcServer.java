@@ -14,6 +14,10 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.Timer;
 import java.util.TimerTask;
 
@@ -43,15 +47,26 @@ public final class PeerimeterVpnIpcServer {
 
     private static void serve(android.content.Context context) {
         try (LocalServerSocket server = bind()) {
+            ThreadPoolExecutor clients = new ThreadPoolExecutor(4, 4, 0L, TimeUnit.MILLISECONDS,
+                    new ArrayBlockingQueue<>(16), new ThreadPoolExecutor.AbortPolicy());
             Logger.logInfo(LOG_TAG, "Listening on the private Peerimeter VPN socket");
-            while (!Thread.currentThread().isInterrupted()) {
-                try (LocalSocket client = server.accept()) {
+            try {
+                while (!Thread.currentThread().isInterrupted()) {
+                    LocalSocket client = server.accept();
                     if (client.getPeerCredentials().getUid() != context.getApplicationInfo().uid) {
+                        client.close();
                         continue;
                     }
-                    handle(client);
-                } catch (IOException | JSONException | RuntimeException e) {
-                    Logger.logDebug(LOG_TAG, "Rejected an invalid local request");
+                    try {
+                        clients.execute(new ClientRequest(context, client));
+                    } catch (RejectedExecutionException e) {
+                        client.close();
+                        Logger.logDebug(LOG_TAG, "Rejected a request while VPN control workers are busy");
+                    }
+                }
+            } finally {
+                for (Runnable queued : clients.shutdownNow()) {
+                    if (queued instanceof ClientRequest) ((ClientRequest) queued).closeSocket();
                 }
             }
         } catch (IOException e) {
@@ -59,6 +74,34 @@ public final class PeerimeterVpnIpcServer {
         } finally {
             synchronized (PeerimeterVpnIpcServer.class) {
                 if (listener == Thread.currentThread()) listener = null;
+            }
+        }
+    }
+
+    private static void handleClient(android.content.Context context, LocalSocket client) {
+        try (LocalSocket accepted = client) {
+            handle(context, accepted);
+        } catch (IOException | JSONException | RuntimeException e) {
+            Logger.logDebug(LOG_TAG, "Rejected an invalid local request");
+        }
+    }
+
+    private static final class ClientRequest implements Runnable {
+        private final android.content.Context context;
+        private final LocalSocket client;
+
+        ClientRequest(android.content.Context context, LocalSocket client) {
+            this.context = context;
+            this.client = client;
+        }
+
+        @Override public void run() { handleClient(context, client); }
+
+        void closeSocket() {
+            try {
+                client.close();
+            } catch (IOException e) {
+                Logger.logDebug(LOG_TAG, "Failed to close a queued VPN control socket");
             }
         }
     }
@@ -82,7 +125,7 @@ public final class PeerimeterVpnIpcServer {
         throw lastError;
     }
 
-    private static void handle(LocalSocket client) throws IOException, JSONException {
+    private static void handle(android.content.Context context, LocalSocket client) throws IOException, JSONException {
         JSONObject request = new JSONObject(readMessage(client));
         String requestId = request.optString("request_id", "");
         int version = request.optInt("version", -1);
@@ -97,17 +140,56 @@ public final class PeerimeterVpnIpcServer {
         } else if (version != PROTOCOL_VERSION) {
             response.put("ok", false);
             response.put("error", error("unsupported_version", "supported protocol version is 1"));
-        } else if (!"PING".equals(operation)) {
-            response.put("ok", false);
-            response.put("error", error("unsupported_operation", "only PING is currently available"));
         } else {
-            response.put("ok", true);
-            response.put("service_state", "unavailable");
-            response.put("capabilities", new org.json.JSONArray());
+            try {
+                JSONObject result;
+                switch (operation) {
+                    case "PING":
+                        result = new JSONObject();
+                        result.put("service_state", "ready");
+                        result.put("capabilities", new org.json.JSONArray()
+                                .put("START").put("STATUS").put("WG").put("STOP"));
+                        break;
+                    case "START":
+                        result = PeerimeterVpnController.start(context, request);
+                        break;
+                    case "STATUS":
+                    case "WG":
+                        result = PeerimeterVpnController.status(context);
+                        break;
+                    case "STOP":
+                        result = PeerimeterVpnController.stop(request.optString("network_id", ""));
+                        break;
+                    default:
+                        throw new PeerimeterVpnController.RequestException(
+                                "unsupported_operation", "supported operations are PING, START, STATUS, WG and STOP");
+                }
+                response.put("ok", true);
+                java.util.Iterator<String> keys = result.keys();
+                while (keys.hasNext()) {
+                    String key = keys.next();
+                    response.put(key, result.get(key));
+                }
+            } catch (PeerimeterVpnController.RequestException e) {
+                response.put("ok", false);
+                response.put("error", error(e.code, e.getMessage()));
+            } catch (Exception e) {
+                response.put("ok", false);
+                response.put("error", error("operation_failed", "VPN operation failed; check app permission and tunnel state"));
+            }
         }
 
         OutputStream output = client.getOutputStream();
-        output.write((response.toString() + "\n").getBytes(StandardCharsets.UTF_8));
+        byte[] encoded = (response.toString() + "\n").getBytes(StandardCharsets.UTF_8);
+        if (encoded.length > MAX_MESSAGE_BYTES) {
+            response = new JSONObject();
+            response.put("version", PROTOCOL_VERSION);
+            response.put("request_id", requestId);
+            response.put("ok", false);
+            response.put("error", error("response_too_large", "VPN status exceeds the 64 KiB response limit"));
+            encoded = (response.toString() + "\n").getBytes(StandardCharsets.UTF_8);
+        }
+        output.write(encoded);
         output.flush();
     }
 

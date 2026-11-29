@@ -31,6 +31,8 @@ android {
         implementation "androidx.viewpager:viewpager:1.0.0"
         implementation "com.google.android.material:material:1.4.0"
         implementation "com.google.guava:guava:24.1-jre"
+        // NIX-ON-DROID: Official embeddable WireGuard userspace backend (minSdk 21).
+        implementation "com.wireguard.android:tunnel:1.0.20230706"
         implementation "io.noties.markwon:core:$markwonVersion"
         implementation "io.noties.markwon:ext-strikethrough:$markwonVersion"
         implementation "io.noties.markwon:linkify:$markwonVersion"

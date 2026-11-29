@@ -125,6 +125,20 @@
       "url": "https://dl.google.com/dl/android/maven2/androidx/annotation/annotation/1.3.0/annotation-1.3.0.pom"
     }
   },
+  "androidx.annotation:annotation:1.6.0": {
+    "annotation-1.6.0.jar": {
+      "hash": "sha256-+8ZPXESnrd7Ytuq1F899cFVeJRU79dRKbtmw5TEvfek=",
+      "url": "https://dl.google.com/dl/android/maven2/androidx/annotation/annotation/1.6.0/annotation-1.6.0.jar"
+    },
+    "annotation-1.6.0.module": {
+      "hash": "sha256-YUa2E4ZDsqwFkN9QndUauup2nHn9dgLrIXFo/lr3jNI=",
+      "url": "https://dl.google.com/dl/android/maven2/androidx/annotation/annotation/1.6.0/annotation-1.6.0.module"
+    },
+    "annotation-1.6.0.pom": {
+      "hash": "sha256-3YgrTBlFrRMSHs32UeumZKmyJrVduE+nVTkt5eENHls=",
+      "url": "https://dl.google.com/dl/android/maven2/androidx/annotation/annotation/1.6.0/annotation-1.6.0.pom"
+    }
+  },
   "androidx.appcompat:appcompat-resources:1.1.0": {
     "appcompat-resources-1.1.0.aar": {
       "hash": "sha256-GZRNMrRlUaF8NH4hiUuVg3+9e6qvyeIIJ5Q0TyIvc2E=",
@@ -289,6 +303,20 @@
     "collection-1.1.0.pom": {
       "hash": "sha256-Z+kGbKSs/cbjzFCCk8MboDmAV/8Rjk9wseGBPJo0VtE=",
       "url": "https://dl.google.com/dl/android/maven2/androidx/collection/collection/1.1.0/collection-1.1.0.pom"
+    }
+  },
+  "androidx.collection:collection:1.2.0": {
+    "collection-1.2.0.jar": {
+      "hash": "sha256-Ftd+jEQ/pV/ppgdNAERdUgylyfkTzv2/SCg1YlUhTkI=",
+      "url": "https://dl.google.com/dl/android/maven2/androidx/collection/collection/1.2.0/collection-1.2.0.jar"
+    },
+    "collection-1.2.0.module": {
+      "hash": "sha256-bEwPnn2rbZg4WOZ92ZqTr52ffQKsH49kjOH+zISv/6I=",
+      "url": "https://dl.google.com/dl/android/maven2/androidx/collection/collection/1.2.0/collection-1.2.0.module"
+    },
+    "collection-1.2.0.pom": {
+      "hash": "sha256-l6AElGvwWBzI/hm0it/OT0g3TesqUsSdUxVzEtBb1a0=",
+      "url": "https://dl.google.com/dl/android/maven2/androidx/collection/collection/1.2.0/collection-1.2.0.pom"
     }
   },
   "androidx.constraintlayout:constraintlayout-solver:2.0.1": {
@@ -2579,6 +2607,20 @@
       "url": "https://jitpack.io/com/termux/termux-am-library/v2.0.0/termux-am-library-v2.0.0.pom"
     }
   },
+  "com.wireguard.android:tunnel:1.0.20230706": {
+    "tunnel-1.0.20230706.aar": {
+      "hash": "sha256-349TWNOjUNcHtWFKST/D5NvQ5gqKrp2aDNP+ENlKL2Q=",
+      "url": "https://repo.maven.apache.org/maven2/com/wireguard/android/tunnel/1.0.20230706/tunnel-1.0.20230706.aar"
+    },
+    "tunnel-1.0.20230706.module": {
+      "hash": "sha256-7uFrUwH4cFXu6afWYwchv17qJbJW80HqwtxQVpd+Cp0=",
+      "url": "https://repo.maven.apache.org/maven2/com/wireguard/android/tunnel/1.0.20230706/tunnel-1.0.20230706.module"
+    },
+    "tunnel-1.0.20230706.pom": {
+      "hash": "sha256-iT6lI8IM7Mqf4uXHCleLsIcTBWMOG82B/C8CSgq3tqU=",
+      "url": "https://repo.maven.apache.org/maven2/com/wireguard/android/tunnel/1.0.20230706/tunnel-1.0.20230706.pom"
+    }
+  },
   "commons-codec:commons-codec:1.10": {
     "commons-codec-1.10.jar": {
       "hash": "sha256-QkHfqU5xHUNfKaRgSj4t5cSqPBZeI70Ga+b8H8QwlWk=",
@@ -3903,6 +3945,16 @@
       "url": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib-common/1.7.10/kotlin-stdlib-common-1.7.10.pom"
     }
   },
+  "org.jetbrains.kotlin:kotlin-stdlib-common:1.8.0": {
+    "kotlin-stdlib-common-1.8.0.jar": {
+      "hash": "sha256-eO+TtZ5gPMD+Ud75vUwDewfLrOOzt4BtGkkKQrwfTLI=",
+      "url": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib-common/1.8.0/kotlin-stdlib-common-1.8.0.jar"
+    },
+    "kotlin-stdlib-common-1.8.0.pom": {
+      "hash": "sha256-oHXsRsyN/ShG5FR9QaeyLRZJeoLieDA0GTEvuJd1e4U=",
+      "url": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib-common/1.8.0/kotlin-stdlib-common-1.8.0.pom"
+    }
+  },
   "org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.5.0": {
     "kotlin-stdlib-jdk7-1.5.0.jar": {
       "hash": "sha256-rBLwkvErV1wfngq1AlseYQsP6VZj4mNxwWwyiJVxG64=",
@@ -3981,6 +4033,16 @@
     "kotlin-stdlib-1.7.10.pom": {
       "hash": "sha256-bMDPWivALe4GDruQw1Nfw929ejurIQrOPhQqr4F2TYE=",
       "url": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/1.7.10/kotlin-stdlib-1.7.10.pom"
+    }
+  },
+  "org.jetbrains.kotlin:kotlin-stdlib:1.8.0": {
+    "kotlin-stdlib-1.8.0.jar": {
+      "hash": "sha256-x3vvh3RkC5+51uIXRZ/yINrlmHi+t9LktDBQb+/8ZU4=",
+      "url": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/1.8.0/kotlin-stdlib-1.8.0.jar"
+    },
+    "kotlin-stdlib-1.8.0.pom": {
+      "hash": "sha256-8ayQZVWo5TbRVjD9O/mA5RMHRiWyBbySmt/Vc00e+HI=",
+      "url": "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/1.8.0/kotlin-stdlib-1.8.0.pom"
     }
   },
   "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.5.0": {
