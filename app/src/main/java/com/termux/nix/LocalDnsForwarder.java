@@ -35,8 +35,9 @@ import java.util.concurrent.TimeUnit;
  * glibc in Nix-on-Droid instead sends queries straight to the servers in /etc/resolv.conf and
  * cannot see any of that. With {@code nameserver 127.0.0.1} in resolv.conf and proot started with
  * {@code -p}, which rewrites ports below 1024 by +2000 for binds and for connects to localhost,
- * glibc's queries to port 53 land here and are passed unchanged to
- * {@link DnsResolver#rawQuery} on the app's default network.
+ * glibc's queries to port 53 land here. A and AAAA names in
+ * {@code /data/data/com.termux.nix/files/usr/etc/custom_hosts} are answered locally; other queries
+ * are passed unchanged to {@link DnsResolver#rawQuery} on the app's default network.
  *
  * <p>Requires Android 10 (API 29) for {@link DnsResolver}; on older versions it does not start
  * and resolv.conf's next nameserver takes over immediately, since nothing listens on the port.
@@ -59,6 +60,8 @@ public final class LocalDnsForwarder {
     private static final int RCODE_SERVFAIL = 2;
     /** Close idle TCP clients, and give up on an answer, after this long. */
     private static final int TCP_TIMEOUT_MS = 30_000;
+
+    private static final CustomHostsDns CUSTOM_HOSTS_DNS = new CustomHostsDns();
 
     private static boolean sStarted;
 
@@ -152,6 +155,22 @@ public final class LocalDnsForwarder {
     /** Resolve on the app's default network (the VPN when one is up); reply SERVFAIL on errors. */
     @RequiresApi(api = Build.VERSION_CODES.Q)
     private static void resolve(@NonNull byte[] query, @NonNull Executor executor, @NonNull AnswerCallback callback) {
+        executor.execute(() -> resolveOnExecutor(query, executor, callback));
+    }
+
+    @RequiresApi(api = Build.VERSION_CODES.Q)
+    private static void resolveOnExecutor(@NonNull byte[] query, @NonNull Executor executor, @NonNull AnswerCallback callback) {
+        try {
+            byte[] localAnswer = CUSTOM_HOSTS_DNS.answer(query);
+            if (localAnswer != null) {
+                callback.onAnswer(localAnswer);
+                return;
+            }
+        } catch (IOException e) {
+            // Keep DNS forwarding available if the optional custom hosts file is unreadable.
+            Logger.logDebug(LOG_TAG, "Custom hosts file could not be read: " + e.getMessage());
+        }
+
         try {
             DnsResolver.getInstance().rawQuery(null, query, DnsResolver.FLAG_EMPTY, executor, null,
                 new DnsResolver.Callback<byte[]>() {
