@@ -2607,18 +2607,22 @@
       "url": "https://jitpack.io/com/termux/termux-am-library/v2.0.0/termux-am-library-v2.0.0.pom"
     }
   },
-  "com.wireguard.android:tunnel:1.0.20230706": {
-    "tunnel-1.0.20230706.aar": {
-      "hash": "sha256-349TWNOjUNcHtWFKST/D5NvQ5gqKrp2aDNP+ENlKL2Q=",
-      "url": "https://repo.maven.apache.org/maven2/com/wireguard/android/tunnel/1.0.20230706/tunnel-1.0.20230706.aar"
+  "com.wireguard.android:tunnel:1.0.20230427": {
+    "tunnel-1.0.20230427-debug.aar": {
+      "hash": "sha256-dKdtzM3ao4u70C1VL0PR0eYI5QUVqWPMJk7Fc0ivF1Q=",
+      "url": "https://repo.maven.apache.org/maven2/com/wireguard/android/tunnel/1.0.20230427/tunnel-1.0.20230427-debug.aar"
     },
-    "tunnel-1.0.20230706.module": {
-      "hash": "sha256-7uFrUwH4cFXu6afWYwchv17qJbJW80HqwtxQVpd+Cp0=",
-      "url": "https://repo.maven.apache.org/maven2/com/wireguard/android/tunnel/1.0.20230706/tunnel-1.0.20230706.module"
+    "tunnel-1.0.20230427-release.aar": {
+      "hash": "sha256-LSq2Q+a/Mb/2JA8HdBYc7w5nsgVyiMeLYWkAzFnAR6A=",
+      "url": "https://repo.maven.apache.org/maven2/com/wireguard/android/tunnel/1.0.20230427/tunnel-1.0.20230427-release.aar"
     },
-    "tunnel-1.0.20230706.pom": {
-      "hash": "sha256-iT6lI8IM7Mqf4uXHCleLsIcTBWMOG82B/C8CSgq3tqU=",
-      "url": "https://repo.maven.apache.org/maven2/com/wireguard/android/tunnel/1.0.20230706/tunnel-1.0.20230706.pom"
+    "tunnel-1.0.20230427.module": {
+      "hash": "sha256-VhuWvbgOQ9sCVlUl7VWaH5GVpaye3iFQfewKsDNRMZI=",
+      "url": "https://repo.maven.apache.org/maven2/com/wireguard/android/tunnel/1.0.20230427/tunnel-1.0.20230427.module"
+    },
+    "tunnel-1.0.20230427.pom": {
+      "hash": "sha256-jEIlQfMb+71iR2iUu3N5aiSl1Ao6DRUZLCAolbZzr2k=",
+      "url": "https://repo.maven.apache.org/maven2/com/wireguard/android/tunnel/1.0.20230427/tunnel-1.0.20230427.pom"
     }
   },
   "commons-codec:commons-codec:1.10": {

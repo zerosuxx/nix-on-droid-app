@@ -343,10 +343,10 @@ final class PeerimeterVpnController {
             item.put("allowed_ips", allowed);
             item.put("persistent_keepalive_seconds", peer.getPersistentKeepalive().orElse(0));
             item.put("endpoint", peer.getEndpoint().isPresent() ? peer.getEndpoint().get().toString() : "");
-            item.put("received_bytes", peerStatistics == null ? 0 : peerStatistics.rxBytes());
-            item.put("sent_bytes", peerStatistics == null ? 0 : peerStatistics.txBytes());
-            if (peerStatistics != null && peerStatistics.latestHandshakeEpochMillis() > 0) {
-                item.put("last_handshake", handshakeFormat.format(new Date(peerStatistics.latestHandshakeEpochMillis())));
+            item.put("received_bytes", peerStatistics == null ? 0 : peerStatistics.rxBytes);
+            item.put("sent_bytes", peerStatistics == null ? 0 : peerStatistics.txBytes);
+            if (peerStatistics != null && peerStatistics.latestHandshakeEpochMillis > 0) {
+                item.put("last_handshake", handshakeFormat.format(new Date(peerStatistics.latestHandshakeEpochMillis)));
             }
             result.put(item);
         }
