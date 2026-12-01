@@ -2,7 +2,10 @@ package com.termux.nix;
 
 import android.net.LocalServerSocket;
 import android.net.LocalSocket;
+import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
+import android.system.ErrnoException;
+import android.system.Os;
 
 import com.termux.shared.logger.Logger;
 
@@ -10,10 +13,13 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.FileDescriptor;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -34,6 +40,7 @@ public final class PeerimeterVpnIpcServer {
     private static final long BIND_RETRY_DELAY_MILLIS = 1_000;
     private static final long MAX_BIND_RETRY_DELAY_MILLIS = 30_000;
     private static final Timer REQUEST_TIMEOUTS = new Timer("peerimeter-vpn-request-timeouts", true);
+    private static final Object START_TRANSACTION_LOCK = new Object();
     private static Thread listener;
 
     private PeerimeterVpnIpcServer() {}
@@ -149,7 +156,11 @@ public final class PeerimeterVpnIpcServer {
     }
 
     private static void handle(android.content.Context context, LocalSocket client) throws IOException, JSONException {
-        JSONObject request = new JSONObject(readMessage(client));
+        IpcRequest ipcRequest = readMessage(client);
+        FileDescriptor[] receivedFileDescriptors = ipcRequest.fileDescriptors;
+        ParcelFileDescriptor responseFileDescriptor = null;
+        try {
+        JSONObject request = new JSONObject(ipcRequest.json);
         String requestId = request.optString("request_id", "");
         int version = request.optInt("version", -1);
         String operation = request.optString("operation", "");
@@ -164,6 +175,10 @@ public final class PeerimeterVpnIpcServer {
         } else if (version != PROTOCOL_VERSION) {
             response.put("ok", false);
             response.put("error", error("unsupported_version", "supported protocol version is 1"));
+        } else if (receivedFileDescriptors != null && receivedFileDescriptors.length > 0
+                && !"PROTECT_SOCKET".equals(operation)) {
+            response.put("ok", false);
+            response.put("error", error("unexpected_descriptor", "file descriptors are accepted only by PROTECT_SOCKET"));
         } else {
             try {
                 JSONObject result;
@@ -172,11 +187,36 @@ public final class PeerimeterVpnIpcServer {
                         result = new JSONObject();
                         result.put("service_state", "ready");
                         result.put("capabilities", new org.json.JSONArray()
-                                .put("START").put("STATUS").put("WG").put("STOP"));
+                                .put("START").put("STATUS").put("WG").put("STOP")
+                                .put("PROTECT_SOCKET"));
                         break;
-                    case "START":
-                        result = PeerimeterVpnController.start(context, request);
+                    case "START": {
+                        synchronized (START_TRANSACTION_LOCK) {
+                            String networkId = request.optString("network_id", "");
+                            String sessionId = request.optString("session_id", "");
+                            String engine = request.optString("engine", "");
+                            boolean reusable = "userspace".equals(engine)
+                                    && PeerimeterVpnController.ownsReusableUserspaceTunnel(networkId, sessionId,
+                                    request.optString("interface_name", ""),
+                                    request.optString("wireguard_config", ""));
+                            result = PeerimeterVpnController.start(context, request);
+                            if ("userspace".equals(engine)) {
+                                try {
+                                    responseFileDescriptor = PeerimeterVpnController.duplicateAgentTun(networkId, sessionId);
+                                } catch (Exception e) {
+                                    if (!reusable) {
+                                        try {
+                                            PeerimeterVpnController.stop(networkId, sessionId);
+                                        } catch (Exception rollbackError) {
+                                            e.addSuppressed(rollbackError);
+                                        }
+                                    }
+                                    throw e;
+                                }
+                            }
+                        }
                         break;
+                    }
                     case "STATUS":
                     case "WG":
                         result = PeerimeterVpnController.status(context);
@@ -185,9 +225,19 @@ public final class PeerimeterVpnIpcServer {
                         result = PeerimeterVpnController.stop(request.optString("network_id", ""),
                                 request.optString("session_id", ""));
                         break;
+                    case "PROTECT_SOCKET":
+                        if (receivedFileDescriptors == null || receivedFileDescriptors.length != 1) {
+                            throw new PeerimeterVpnController.RequestException(
+                                    "socket_descriptor_required", "PROTECT_SOCKET requires exactly one UDP socket descriptor");
+                        }
+                        PeerimeterVpnController.protectAgentSocket(request.optString("network_id", ""),
+                                request.optString("session_id", ""), receivedFileDescriptors[0]);
+                        result = new JSONObject();
+                        result.put("protected", true);
+                        break;
                     default:
                         throw new PeerimeterVpnController.RequestException(
-                                "unsupported_operation", "supported operations are PING, START, STATUS, WG and STOP");
+                                "unsupported_operation", "supported operations are PING, START, STATUS, WG, STOP and PROTECT_SOCKET");
                 }
                 response.put("ok", true);
                 java.util.Iterator<String> keys = result.keys();
@@ -204,7 +254,15 @@ public final class PeerimeterVpnIpcServer {
             }
         }
 
-        OutputStream output = client.getOutputStream();
+        writeResponse(client, response, responseFileDescriptor, validRequestId, requestId);
+        } finally {
+            closeReceivedDescriptors(receivedFileDescriptors);
+            if (responseFileDescriptor != null) responseFileDescriptor.close();
+        }
+    }
+
+    private static void writeResponse(LocalSocket client, JSONObject response, ParcelFileDescriptor descriptor,
+                                      boolean validRequestId, String requestId) throws IOException, JSONException {
         byte[] encoded = (response.toString() + "\n").getBytes(StandardCharsets.UTF_8);
         if (encoded.length > MAX_MESSAGE_BYTES) {
             response = new JSONObject();
@@ -213,9 +271,26 @@ public final class PeerimeterVpnIpcServer {
             response.put("ok", false);
             response.put("error", error("response_too_large", "VPN status exceeds the 64 KiB response limit"));
             encoded = (response.toString() + "\n").getBytes(StandardCharsets.UTF_8);
+            descriptor = null;
         }
+        if (descriptor != null) {
+            client.setFileDescriptorsForSend(new FileDescriptor[]{descriptor.getFileDescriptor()});
+        }
+        OutputStream output = client.getOutputStream();
         output.write(encoded);
         output.flush();
+    }
+
+    private static void closeReceivedDescriptors(FileDescriptor[] descriptors) {
+        if (descriptors == null) return;
+        for (FileDescriptor descriptor : descriptors) {
+            if (descriptor == null || !descriptor.valid()) continue;
+            try {
+                Os.close(descriptor);
+            } catch (ErrnoException e) {
+                Logger.logDebug(LOG_TAG, "Failed to close a received UDP socket descriptor");
+            }
+        }
     }
 
     private static JSONObject error(String code, String message) throws JSONException {
@@ -229,7 +304,7 @@ public final class PeerimeterVpnIpcServer {
         return !requestId.isEmpty() && requestId.length() <= 64;
     }
 
-    private static String readMessage(LocalSocket client) throws IOException {
+    private static IpcRequest readMessage(LocalSocket client) throws IOException {
         InputStream input = client.getInputStream();
         long deadline = SystemClock.elapsedRealtime() + REQUEST_TIMEOUT_MILLIS;
         TimerTask timeout = new TimerTask() {
@@ -240,6 +315,8 @@ public final class PeerimeterVpnIpcServer {
         };
         REQUEST_TIMEOUTS.schedule(timeout, REQUEST_TIMEOUT_MILLIS);
         ByteArrayOutputStream message = new ByteArrayOutputStream();
+        List<FileDescriptor> fileDescriptors = new ArrayList<>();
+        boolean descriptorsTransferred = false;
         try {
             while (message.size() <= MAX_MESSAGE_BYTES) {
                 long remainingMillis = deadline - SystemClock.elapsedRealtime();
@@ -247,12 +324,35 @@ public final class PeerimeterVpnIpcServer {
                 client.setSoTimeout((int) remainingMillis);
                 int value = input.read();
                 if (value < 0) throw new IOException("request ended before newline");
-                if (value == '\n') return message.toString("UTF-8");
+                FileDescriptor[] received = client.getAncillaryFileDescriptors();
+                if (received != null) {
+                    for (FileDescriptor descriptor : received) fileDescriptors.add(descriptor);
+                }
+                if (fileDescriptors.size() > 8) throw new IOException("request contains too many file descriptors");
+                if (value == '\n') {
+                    IpcRequest request = new IpcRequest(message.toString("UTF-8"),
+                            fileDescriptors.toArray(new FileDescriptor[0]));
+                    descriptorsTransferred = true;
+                    return request;
+                }
                 message.write(value);
             }
             throw new IOException("request exceeds the maximum size");
         } finally {
             timeout.cancel();
+            if (!descriptorsTransferred && !fileDescriptors.isEmpty()) {
+                closeReceivedDescriptors(fileDescriptors.toArray(new FileDescriptor[0]));
+            }
+        }
+    }
+
+    private static final class IpcRequest {
+        final String json;
+        final FileDescriptor[] fileDescriptors;
+
+        IpcRequest(String requestJson, FileDescriptor[] descriptors) {
+            json = requestJson;
+            fileDescriptors = descriptors;
         }
     }
 

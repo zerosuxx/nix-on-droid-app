@@ -18,11 +18,7 @@ public final class PeerimeterVpnForegroundService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationChannel channel = new NotificationChannel(CHANNEL_ID,
-                    "Peerimeter VPN", NotificationManager.IMPORTANCE_LOW);
-            getSystemService(NotificationManager.class).createNotificationChannel(channel);
-        }
+        ensureNotificationChannel(this);
         updateNotification(false, true);
     }
 
@@ -33,19 +29,34 @@ public final class PeerimeterVpnForegroundService extends Service {
     @Override public IBinder onBind(Intent intent) { return null; }
 
     private void updateNotification(boolean connected, boolean promote) {
-        Intent openApp = new Intent(this, com.termux.app.TermuxActivity.class);
-        PendingIntent contentIntent = PendingIntent.getActivity(this, 0, openApp,
+        Notification notification = buildNotification(this, connected);
+        if (promote) startForeground(NOTIFICATION_ID, notification);
+        else ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).notify(NOTIFICATION_ID, notification);
+    }
+
+    static int notificationId() { return NOTIFICATION_ID; }
+
+    static Notification buildNotification(android.content.Context context, boolean connected) {
+        ensureNotificationChannel(context);
+        Intent openApp = new Intent(context, com.termux.app.TermuxActivity.class);
+        PendingIntent contentIntent = PendingIntent.getActivity(context, 0, openApp,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                ? new Notification.Builder(this, CHANNEL_ID) : new Notification.Builder(this);
-        Notification notification = builder.setSmallIcon(com.termux.R.drawable.ic_info_black_24dp)
+                ? new Notification.Builder(context, CHANNEL_ID) : new Notification.Builder(context);
+        return builder.setSmallIcon(com.termux.R.drawable.ic_info_black_24dp)
                 .setContentTitle("Peerimeter VPN")
                 .setContentText(connected ? "WireGuard tunnel is active" : "Connecting WireGuard tunnel")
                 .setCategory(Notification.CATEGORY_SERVICE)
                 .setOngoing(true)
                 .setContentIntent(contentIntent)
                 .build();
-        if (promote) startForeground(NOTIFICATION_ID, notification);
-        else ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).notify(NOTIFICATION_ID, notification);
+    }
+
+    private static void ensureNotificationChannel(android.content.Context context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationChannel channel = new NotificationChannel(CHANNEL_ID,
+                    "Peerimeter VPN", NotificationManager.IMPORTANCE_LOW);
+            context.getSystemService(NotificationManager.class).createNotificationChannel(channel);
+        }
     }
 }
