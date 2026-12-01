@@ -17,6 +17,7 @@ import com.wireguard.config.InetAddresses;
 import com.wireguard.config.Peer;
 import com.wireguard.crypto.Key;
 import com.wireguard.crypto.KeyFormatException;
+import com.termux.shared.logger.Logger;
 
 import org.json.JSONArray;
 import org.json.JSONException;
