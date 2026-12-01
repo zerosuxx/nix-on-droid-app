@@ -16,6 +16,7 @@ import com.wireguard.config.Config;
 import com.wireguard.config.InetAddresses;
 import com.wireguard.config.Peer;
 import com.wireguard.crypto.Key;
+import com.wireguard.crypto.KeyFormatException;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -27,7 +28,10 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.text.SimpleDateFormat;
 import java.util.Date;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.TimeZone;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -37,6 +41,7 @@ import java.util.concurrent.TimeUnit;
 
 /** Owns the single Peerimeter tunnel managed through the private local API. */
 final class PeerimeterVpnController {
+    private static final String LOG_TAG = "PeerimeterVpnController";
     private static final Object LOCK = new Object();
     private static final long CONSENT_TIMEOUT_SECONDS = 120;
     private static final long BACKEND_STOP_TIMEOUT_MILLIS = 10_000;
@@ -298,12 +303,22 @@ final class PeerimeterVpnController {
     private static void validateNumericEndpoints(Config config) throws RequestException {
         for (Peer peer : config.getPeers()) {
             if (!peer.getEndpoint().isPresent()) continue;
-            String host = peer.getEndpoint().get().getHost();
-            try {
-                InetAddresses.parse(host);
-            } catch (Exception e) {
+            if (!isNumericEndpointHost(peer.getEndpoint().get().getHost())) {
                 throw new RequestException("invalid_endpoint", "peer endpoints must use numeric IP addresses");
             }
+        }
+    }
+
+    static boolean isNumericEndpointHost(String host) {
+        String address = host;
+        if (address.startsWith("[") && address.endsWith("]")) {
+            address = address.substring(1, address.length() - 1);
+        }
+        try {
+            InetAddresses.parse(address);
+            return true;
+        } catch (Exception e) {
+            return false;
         }
     }
 
@@ -345,6 +360,7 @@ final class PeerimeterVpnController {
     private static JSONArray peers() throws JSONException {
         JSONArray result = new JSONArray();
         Statistics statistics = backend.getStatistics(tunnel);
+        Map<String, String> liveEndpoints = livePeerEndpoints();
         SimpleDateFormat handshakeFormat = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ROOT);
         handshakeFormat.setTimeZone(TimeZone.getTimeZone("UTC"));
         for (Peer peer : activeConfig.getPeers()) {
@@ -356,7 +372,8 @@ final class PeerimeterVpnController {
             for (Object prefix : peer.getAllowedIps()) allowed.put(prefix.toString());
             item.put("allowed_ips", allowed);
             item.put("persistent_keepalive_seconds", peer.getPersistentKeepalive().orElse(0));
-            item.put("endpoint", peer.getEndpoint().isPresent() ? peer.getEndpoint().get().toString() : "");
+            String endpoint = liveEndpoints.get(publicKey.toBase64());
+            item.put("endpoint", endpoint == null ? "" : endpoint);
             item.put("received_bytes", peerStatistics == null ? 0 : peerStatistics.rxBytes);
             item.put("sent_bytes", peerStatistics == null ? 0 : peerStatistics.txBytes);
             if (peerStatistics != null && peerStatistics.latestHandshakeEpochMillis > 0) {
@@ -365,6 +382,45 @@ final class PeerimeterVpnController {
             result.put(item);
         }
         return result;
+    }
+
+    private static Map<String, String> livePeerEndpoints() {
+        try {
+            Field tunnelHandleField = GoBackend.class.getDeclaredField("currentTunnelHandle");
+            tunnelHandleField.setAccessible(true);
+            int tunnelHandle = tunnelHandleField.getInt(backend);
+            if (tunnelHandle < 0) return Collections.emptyMap();
+
+            Method getConfig = GoBackend.class.getDeclaredMethod("wgGetConfig", int.class);
+            getConfig.setAccessible(true);
+            String config = (String) getConfig.invoke(null, tunnelHandle);
+            return parseLivePeerEndpoints(config);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            Logger.logDebug(LOG_TAG, "Could not read live WireGuard peer endpoints");
+            return Collections.emptyMap();
+        }
+    }
+
+    static Map<String, String> parseLivePeerEndpoints(String config) {
+        Map<String, String> endpoints = new HashMap<>();
+        if (config == null || config.isEmpty()) return endpoints;
+
+        String publicKey = null;
+        for (String line : config.split("\\n")) {
+            if (line.startsWith("public_key=")) {
+                try {
+                    publicKey = Key.fromHex(line.substring("public_key=".length())).toBase64();
+                } catch (KeyFormatException e) {
+                    publicKey = null;
+                }
+            } else if (publicKey != null && line.startsWith("endpoint=")) {
+                String endpoint = line.substring("endpoint=".length()).trim();
+                if (!endpoint.isEmpty() && !endpoint.equals("0.0.0.0:0") && !endpoint.equals("[::]:0")) {
+                    endpoints.put(publicKey, endpoint);
+                }
+            }
+        }
+        return endpoints;
     }
 
     private static final class ManagedTunnel implements Tunnel {
