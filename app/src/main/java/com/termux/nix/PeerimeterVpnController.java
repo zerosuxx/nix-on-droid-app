@@ -25,6 +25,7 @@ import org.json.JSONObject;
 
 import java.io.BufferedReader;
 import java.io.StringReader;
+import java.nio.charset.StandardCharsets;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.text.SimpleDateFormat;
@@ -46,6 +47,7 @@ final class PeerimeterVpnController {
     private static final Object LOCK = new Object();
     private static final long CONSENT_TIMEOUT_SECONDS = 120;
     private static final long BACKEND_STOP_TIMEOUT_MILLIS = 10_000;
+    private static final int MAX_RUNTIME_ENDPOINT_BYTES = 96;
     private static final ScheduledExecutorService CLEANUP = Executors.newSingleThreadScheduledExecutor(runnable -> {
         Thread thread = new Thread(runnable, "peerimeter-vpn-cleanup");
         thread.setDaemon(true);
@@ -83,9 +85,12 @@ final class PeerimeterVpnController {
             throw new RequestException("invalid_config", "WireGuard configuration could not be parsed");
         }
         validateNumericEndpoints(parsed);
+        validateInterfaceAddresses(parsed);
+        validateStatusResponseSize(networkId, networkName, interfaceName, parsed);
 
         PendingStart pending = null;
         synchronized (LOCK) {
+            PreviousTunnel previousTunnel = null;
             if (activeNetworkId != null && (backend == null || tunnel == null
                     || backend.getState(tunnel) != Tunnel.State.UP)) {
                 clearActive();
@@ -103,31 +108,40 @@ final class PeerimeterVpnController {
                     activeNetworkName = networkName;
                     return stateResponse("connected");
                 }
-                stopActiveTunnel();
+                previousTunnel = new PreviousTunnel(activeNetworkId, activeSessionId, activeNetworkName,
+                        activeInterface, activeConfig);
             }
-            if (pendingStart != null) {
-                throw new RequestException("start_in_progress", "a VPN permission request is already in progress");
-            }
-            awaitBackendServiceStopped();
-            if (hasExistingVpn(context)) {
-                throw new RequestException("vpn_conflict", "another VPN is active; stop it before starting Peerimeter VPN");
-            }
-            GoBackend selectedBackend = getBackend(context);
-            if (VpnService.prepare(context) != null) {
-                pending = new PendingStart(networkId, sessionId, networkName, interfaceName, parsed);
-                pendingStart = pending;
-                Intent consent = new Intent(context, PeerimeterVpnConsentActivity.class)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        .putExtra(PeerimeterVpnConsentActivity.EXTRA_OPERATION_TOKEN, pending.token);
-                try {
-                    context.startActivity(consent);
-                } catch (RuntimeException e) {
-                    pendingStart = null;
-                    throw new RequestException("consent_unavailable", "cannot open Android VPN permission prompt");
+            try {
+                if (previousTunnel != null) stopActiveTunnel();
+                if (pendingStart != null) {
+                    throw new RequestException("start_in_progress", "a VPN permission request is already in progress");
                 }
-            } else {
-                activate(selectedBackend, networkId, sessionId, networkName, interfaceName, parsed);
-                return stateResponse("connected");
+                awaitBackendServiceStopped();
+                if (hasExistingVpn(context)) {
+                    throw new RequestException("vpn_conflict", "another VPN is active; stop it before starting Peerimeter VPN");
+                }
+                GoBackend selectedBackend = getBackend(context);
+                if (VpnService.prepare(context) != null) {
+                    pending = new PendingStart(networkId, sessionId, networkName, interfaceName, parsed, previousTunnel);
+                    pendingStart = pending;
+                    Intent consent = new Intent(context, PeerimeterVpnConsentActivity.class)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            .putExtra(PeerimeterVpnConsentActivity.EXTRA_OPERATION_TOKEN, pending.token);
+                    try {
+                        context.startActivity(consent);
+                    } catch (RuntimeException e) {
+                        pendingStart = null;
+                        throw new RequestException("consent_unavailable", "cannot open Android VPN permission prompt");
+                    }
+                } else {
+                    activate(selectedBackend, networkId, sessionId, networkName, interfaceName, parsed);
+                    return stateResponse("connected");
+                }
+            } catch (Exception e) {
+                if (previousTunnel != null && activeNetworkId == null && pendingStart == null) {
+                    restorePreviousTunnel(previousTunnel, e);
+                }
+                throw e;
             }
         }
         boolean completed;
@@ -140,6 +154,8 @@ final class PeerimeterVpnController {
                     pending.error = new RequestException("start_interrupted", "VPN start was interrupted");
                     pendingStart = null;
                     pending.completed.countDown();
+                    PeerimeterVpnConsentActivity.cancelOperation(pending.token);
+                    restorePreviousTunnel(pending.previousTunnel, pending.error);
                 }
             }
             Thread.currentThread().interrupt();
@@ -153,6 +169,9 @@ final class PeerimeterVpnController {
                 }
                 pending.expired = true;
                 if (pendingStart == pending) pendingStart = null;
+                PeerimeterVpnConsentActivity.cancelOperation(pending.token);
+                restorePreviousTunnel(pending.previousTunnel,
+                        new RequestException("permission_required", "VPN permission request expired"));
             }
             throw new RequestException("permission_required", "VPN permission was not granted; rerun pma run after approving the system prompt");
         }
@@ -176,6 +195,7 @@ final class PeerimeterVpnController {
             } catch (Exception e) {
                 pending.error = new RequestException("start_failed", "WireGuard VPN service could not start");
             } finally {
+                if (pending.error != null) restorePreviousTunnel(pending.previousTunnel, pending.error);
                 pendingStart = null;
                 pending.completed.countDown();
             }
@@ -212,6 +232,7 @@ final class PeerimeterVpnController {
                 pendingStart.expired = true;
                 pendingStart.error = new RequestException("start_cancelled", "pending VPN start was cancelled by stop");
                 pendingStart.completed.countDown();
+                PeerimeterVpnConsentActivity.cancelOperation(pendingStart.token);
                 pendingStart = null;
             }
             if (activeNetworkId == null) return stateResponse("disconnected");
@@ -307,6 +328,79 @@ final class PeerimeterVpnController {
             if (!isNumericEndpointHost(peer.getEndpoint().get().getHost())) {
                 throw new RequestException("invalid_endpoint", "peer endpoints must use numeric IP addresses");
             }
+        }
+    }
+
+    private static void validateInterfaceAddresses(Config config) throws RequestException {
+        if (!hasInterfaceAddress(config)) {
+            throw new RequestException("invalid_config", "WireGuard interface must have at least one address");
+        }
+    }
+
+    static boolean hasInterfaceAddress(Config config) {
+        return !config.getInterface().getAddresses().isEmpty();
+    }
+
+    private static void validateStatusResponseSize(String networkId, String networkName, String interfaceName,
+                                                  Config config) throws RequestException {
+        if (!statusResponseFits(networkId, networkName, interfaceName, config)) {
+            throw new RequestException("status_too_large", "WireGuard configuration exceeds the 64 KiB STATUS response limit");
+        }
+    }
+
+    static boolean statusResponseFits(String networkId, String networkName, String interfaceName, Config config) {
+        try {
+            JSONObject response = new JSONObject();
+            response.put("version", 1);
+            response.put("request_id", repeatString("x", 64));
+            response.put("ok", true);
+            response.put("service_state", "connected");
+
+            JSONObject snapshot = new JSONObject();
+            snapshot.put("network_id", networkId);
+            snapshot.put("network_name", networkName);
+            snapshot.put("interface_name", interfaceName);
+            snapshot.put("public_key", config.getInterface().getKeyPair().getPublicKey().toBase64());
+            snapshot.put("listen_port", config.getInterface().getListenPort().orElse(0));
+            snapshot.put("state", "connected");
+
+            JSONArray peers = new JSONArray();
+            for (Peer peer : config.getPeers()) {
+                JSONObject item = new JSONObject();
+                item.put("public_key", peer.getPublicKey().toBase64());
+                JSONArray allowed = new JSONArray();
+                for (Object prefix : peer.getAllowedIps()) allowed.put(prefix.toString());
+                item.put("allowed_ips", allowed);
+                item.put("persistent_keepalive_seconds", peer.getPersistentKeepalive().orElse(0));
+                item.put("endpoint", repeatString("x", MAX_RUNTIME_ENDPOINT_BYTES));
+                item.put("received_bytes", Long.MAX_VALUE);
+                item.put("sent_bytes", Long.MAX_VALUE);
+                item.put("last_handshake", "9999-12-31T23:59:59.999Z");
+                peers.put(item);
+            }
+            snapshot.put("peers", peers);
+            response.put("snapshot", snapshot);
+            return response.toString().getBytes(StandardCharsets.UTF_8).length + 1 <= PeerimeterVpnIpcServer.MAX_MESSAGE_BYTES;
+        } catch (JSONException e) {
+            return false;
+        }
+    }
+
+    private static String repeatString(String value, int count) {
+        StringBuilder repeated = new StringBuilder(value.length() * count);
+        for (int i = 0; i < count; i++) repeated.append(value);
+        return repeated.toString();
+    }
+
+    private static void restorePreviousTunnel(PreviousTunnel previous, Exception startFailure) {
+        if (previous == null || appContext == null) return;
+        try {
+            awaitBackendServiceStopped();
+            activate(getBackend(appContext), previous.networkId, previous.sessionId, previous.networkName,
+                    previous.interfaceName, previous.config);
+        } catch (Exception restoreFailure) {
+            startFailure.addSuppressed(restoreFailure);
+            Logger.logStackTraceWithMessage(LOG_TAG, "Failed to restore the previous WireGuard tunnel", restoreFailure);
         }
     }
 
@@ -449,14 +543,29 @@ final class PeerimeterVpnController {
         final String networkName;
         final String interfaceName;
         final Config config;
+        final PreviousTunnel previousTunnel;
         final String token = UUID.randomUUID().toString();
         final CountDownLatch completed = new CountDownLatch(1);
         final long expiresAtElapsedMs = SystemClock.elapsedRealtime()
                 + TimeUnit.SECONDS.toMillis(CONSENT_TIMEOUT_SECONDS);
         volatile boolean expired;
         RequestException error;
-        PendingStart(String id, String ownerId, String name, String iface, Config parsed) {
-            networkId = id; sessionId = ownerId; networkName = name; interfaceName = iface; config = parsed;
+        PendingStart(String id, String ownerId, String name, String iface, Config parsed, PreviousTunnel previous) {
+            networkId = id; sessionId = ownerId; networkName = name; interfaceName = iface;
+            config = parsed; previousTunnel = previous;
+        }
+    }
+
+    private static final class PreviousTunnel {
+        final String networkId;
+        final String sessionId;
+        final String networkName;
+        final String interfaceName;
+        final Config config;
+
+        PreviousTunnel(String id, String ownerId, String name, String iface, Config previousConfig) {
+            networkId = id; sessionId = ownerId; networkName = name;
+            interfaceName = iface; config = previousConfig;
         }
     }
 

@@ -242,6 +242,13 @@
             android:name=".app.TermuxService"
             android:exported="false" />
 
+        <service android:name="com.wireguard.android.backend.GoBackend$VpnService">
+            <meta-data
+                android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON"
+                android:value="false"
+                tools:replace="android:value" />
+        </service>
+
         <service
             android:name="com.termux.nix.PeerimeterVpnForegroundService"
             android:exported="false" />

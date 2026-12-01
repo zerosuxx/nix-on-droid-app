@@ -28,10 +28,11 @@ public final class PeerimeterVpnIpcServer {
 
     private static final String LOG_TAG = "PeerimeterVpnIpc";
     private static final int PROTOCOL_VERSION = 1;
-    private static final int MAX_MESSAGE_BYTES = 65_536;
+    static final int MAX_MESSAGE_BYTES = 65_536;
     private static final int REQUEST_TIMEOUT_MILLIS = 5_000;
     private static final int MAX_BIND_ATTEMPTS = 5;
     private static final long BIND_RETRY_DELAY_MILLIS = 1_000;
+    private static final long MAX_BIND_RETRY_DELAY_MILLIS = 30_000;
     private static final Timer REQUEST_TIMEOUTS = new Timer("peerimeter-vpn-request-timeouts", true);
     private static Thread listener;
 
@@ -46,36 +47,58 @@ public final class PeerimeterVpnIpcServer {
     }
 
     private static void serve(android.content.Context context) {
-        try (LocalServerSocket server = bind()) {
-            ThreadPoolExecutor clients = new ThreadPoolExecutor(4, 4, 0L, TimeUnit.MILLISECONDS,
-                    new ArrayBlockingQueue<>(16), new ThreadPoolExecutor.AbortPolicy());
-            Logger.logInfo(LOG_TAG, "Listening on the private Peerimeter VPN socket");
-            try {
-                while (!Thread.currentThread().isInterrupted()) {
-                    LocalSocket client = server.accept();
-                    if (client.getPeerCredentials().getUid() != context.getApplicationInfo().uid) {
-                        client.close();
-                        continue;
-                    }
+        long retryDelay = BIND_RETRY_DELAY_MILLIS;
+        try {
+            while (!Thread.currentThread().isInterrupted()) {
+                try (LocalServerSocket server = bind()) {
+                    Logger.logInfo(LOG_TAG, "Listening on the private Peerimeter VPN socket");
+                    serveClients(context, server);
+                    retryDelay = BIND_RETRY_DELAY_MILLIS;
+                } catch (IOException e) {
+                    if (Thread.currentThread().isInterrupted()) break;
+                    Logger.logStackTraceWithMessage(LOG_TAG, "VPN control socket stopped; retrying", e);
                     try {
-                        clients.execute(new ClientRequest(context, client));
-                    } catch (RejectedExecutionException e) {
-                        client.close();
-                        Logger.logDebug(LOG_TAG, "Rejected a request while VPN control workers are busy");
+                        Thread.sleep(retryDelay);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        break;
                     }
-                }
-            } finally {
-                for (Runnable queued : clients.shutdownNow()) {
-                    if (queued instanceof ClientRequest) ((ClientRequest) queued).closeSocket();
+                    retryDelay = nextBindRetryDelay(retryDelay);
                 }
             }
-        } catch (IOException e) {
-            Logger.logStackTraceWithMessage(LOG_TAG, "VPN control socket stopped", e);
         } finally {
             synchronized (PeerimeterVpnIpcServer.class) {
                 if (listener == Thread.currentThread()) listener = null;
             }
         }
+    }
+
+    private static void serveClients(android.content.Context context, LocalServerSocket server) throws IOException {
+        ThreadPoolExecutor clients = new ThreadPoolExecutor(4, 4, 0L, TimeUnit.MILLISECONDS,
+                new ArrayBlockingQueue<>(16), new ThreadPoolExecutor.AbortPolicy());
+        try {
+            while (!Thread.currentThread().isInterrupted()) {
+                LocalSocket client = server.accept();
+                if (client.getPeerCredentials().getUid() != context.getApplicationInfo().uid) {
+                    client.close();
+                    continue;
+                }
+                try {
+                    clients.execute(new ClientRequest(context, client));
+                } catch (RejectedExecutionException e) {
+                    client.close();
+                    Logger.logDebug(LOG_TAG, "Rejected a request while VPN control workers are busy");
+                }
+            }
+        } finally {
+            for (Runnable queued : clients.shutdownNow()) {
+                if (queued instanceof ClientRequest) ((ClientRequest) queued).closeSocket();
+            }
+        }
+    }
+
+    static long nextBindRetryDelay(long currentDelay) {
+        return Math.min(currentDelay * 2, MAX_BIND_RETRY_DELAY_MILLIS);
     }
 
     private static void handleClient(android.content.Context context, LocalSocket client) {
@@ -130,11 +153,12 @@ public final class PeerimeterVpnIpcServer {
         String requestId = request.optString("request_id", "");
         int version = request.optInt("version", -1);
         String operation = request.optString("operation", "");
+        boolean validRequestId = isValidRequestId(requestId);
 
         JSONObject response = new JSONObject();
         response.put("version", PROTOCOL_VERSION);
-        response.put("request_id", requestId);
-        if (requestId.isEmpty() || requestId.length() > 64) {
+        if (validRequestId) response.put("request_id", requestId);
+        if (!validRequestId) {
             response.put("ok", false);
             response.put("error", error("invalid_request", "request_id must contain 1 to 64 characters"));
         } else if (version != PROTOCOL_VERSION) {
@@ -185,7 +209,7 @@ public final class PeerimeterVpnIpcServer {
         if (encoded.length > MAX_MESSAGE_BYTES) {
             response = new JSONObject();
             response.put("version", PROTOCOL_VERSION);
-            response.put("request_id", requestId);
+            if (validRequestId) response.put("request_id", requestId);
             response.put("ok", false);
             response.put("error", error("response_too_large", "VPN status exceeds the 64 KiB response limit"));
             encoded = (response.toString() + "\n").getBytes(StandardCharsets.UTF_8);
@@ -199,6 +223,10 @@ public final class PeerimeterVpnIpcServer {
         error.put("code", code);
         error.put("message", message);
         return error;
+    }
+
+    static boolean isValidRequestId(String requestId) {
+        return !requestId.isEmpty() && requestId.length() <= 64;
     }
 
     private static String readMessage(LocalSocket client) throws IOException {
