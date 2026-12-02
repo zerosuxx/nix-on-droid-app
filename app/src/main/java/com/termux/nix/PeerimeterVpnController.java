@@ -129,6 +129,7 @@ final class PeerimeterVpnController {
                     throw new RequestException("start_in_progress", "a VPN permission request is already in progress");
                 }
                 awaitOwnedVpnServiceStopped(context);
+                if (previousTunnel != null) awaitPreviousVpnNetworkStopped(context);
                 if (hasExistingVpn(context)) {
                     throw new RequestException("vpn_conflict", "another VPN is active; stop it before starting Peerimeter VPN");
                 }
@@ -391,6 +392,17 @@ final class PeerimeterVpnController {
         while (PeerimeterAgentVpnService.isRunning()) {
             if (SystemClock.elapsedRealtime() >= deadline) {
                 throw new RequestException("vpn_service_stopping", "Android VPN service is still stopping; retry the request shortly");
+            }
+            Thread.sleep(100);
+        }
+    }
+
+    private static void awaitPreviousVpnNetworkStopped(Context context) throws Exception {
+        long deadline = SystemClock.elapsedRealtime() + BACKEND_STOP_TIMEOUT_MILLIS;
+        while (hasExistingVpn(context)) {
+            if (SystemClock.elapsedRealtime() >= deadline) {
+                throw new RequestException("vpn_service_stopping",
+                        "previous Android VPN connection is still stopping; retry shortly");
             }
             Thread.sleep(100);
         }
