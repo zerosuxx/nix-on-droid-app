@@ -246,7 +246,10 @@ final class PeerimeterVpnController {
                 PeerimeterVpnConsentActivity.cancelOperation(pendingStart.token);
                 pendingStart = null;
             }
-            if (activeNetworkId == null) return stateResponse("disconnected");
+            if (activeNetworkId == null) {
+                awaitOwnedVpnServiceStopped(appContext);
+                return stateResponse("disconnected");
+            }
             if (!requestedNetworkId.isEmpty() && !requestedNetworkId.equals(activeNetworkId)) {
                 throw new RequestException("network_mismatch", "requested network does not match the active Peerimeter tunnel");
             }
