@@ -114,6 +114,12 @@
                 android:resource="@xml/shortcuts" />
         </activity>
 
+        <activity
+            android:name="com.termux.nix.PeerimeterVpnConsentActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <activity-alias
             android:name=".HomeActivity"
             android:exported="true"
@@ -234,6 +240,29 @@
 
         <service
             android:name=".app.TermuxService"
+            android:exported="false" />
+
+        <service android:name="com.wireguard.android.backend.GoBackend$VpnService">
+            <meta-data
+                android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON"
+                android:value="false"
+                tools:replace="android:value" />
+        </service>
+
+        <service
+            android:name="com.termux.nix.PeerimeterAgentVpnService"
+            android:exported="false"
+            android:permission="android.permission.BIND_VPN_SERVICE">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON"
+                android:value="false" />
+        </service>
+
+        <service
+            android:name="com.termux.nix.PeerimeterVpnForegroundService"
             android:exported="false" />
 
         <!-- NIX-ON-DROID: Built-in Termux:API components (ported from the Termux:API app). -->
