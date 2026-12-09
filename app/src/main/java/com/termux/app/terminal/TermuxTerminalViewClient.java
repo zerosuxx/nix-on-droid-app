@@ -794,7 +794,7 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
         if (session == null) return;
         if (!session.isRunning()) return;
 
-        String text = ShareUtils.getTextStringFromClipboardIfSet(mActivity, true);
+        String text = ShareUtils.getClipboardContentForPaste(mActivity);
         if (text != null)
             session.getEmulator().paste(text);
     }

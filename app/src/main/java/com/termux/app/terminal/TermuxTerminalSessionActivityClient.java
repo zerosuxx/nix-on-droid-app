@@ -191,7 +191,7 @@ public class TermuxTerminalSessionActivityClient extends TermuxTerminalSessionCl
     public void onPasteTextFromClipboard(@Nullable TerminalSession session) {
         if (!mActivity.isVisible()) return;
 
-        String text = ShareUtils.getTextStringFromClipboardIfSet(mActivity, true);
+        String text = ShareUtils.getClipboardContentForPaste(mActivity);
         if (text != null)
             mActivity.getTerminalView().mEmulator.paste(text);
     }
