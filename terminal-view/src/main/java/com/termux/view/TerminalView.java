@@ -340,6 +340,10 @@ public final class TerminalView extends View {
         // Note that IME_ACTION_NONE cannot be used as that makes it impossible to input newlines using the on-screen
         // keyboard on Android TV (see https://github.com/termux/termux-app/issues/221).
         outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN;
+        if (Build.VERSION.SDK_INT >= 25) {
+            // Tell keyboards such as Gboard that this terminal can receive pasted image content.
+            outAttrs.contentMimeTypes = new String[] { "image/*" };
+        }
 
         return new BaseInputConnection(this, true) {
 
