@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.net.Uri;
 import android.media.AudioManager;
 import android.os.Environment;
 import android.text.TextUtils;
@@ -797,6 +798,16 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
         String text = ShareUtils.getClipboardContentForPaste(mActivity);
         if (text != null)
             session.getEmulator().paste(text);
+    }
+
+    @Override
+    public boolean onCommitContent(Uri contentUri, String mimeType) {
+        TerminalSession session = mActivity.getCurrentSession();
+        if (session == null || !session.isRunning() || session.getEmulator() == null) return false;
+        String imagePath = ShareUtils.saveImageUriToTermuxTmp(mActivity, contentUri, mimeType);
+        if (imagePath == null) return false;
+        session.getEmulator().paste(imagePath);
+        return true;
     }
 
 }

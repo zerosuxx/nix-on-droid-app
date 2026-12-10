@@ -2,6 +2,7 @@ package com.termux.shared.termux.terminal;
 
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.net.Uri;
 
 import com.termux.shared.logger.Logger;
 import com.termux.terminal.TerminalSession;
@@ -54,6 +55,11 @@ public class TermuxTerminalViewClientBase implements TerminalViewClient {
 
     @Override
     public boolean onLongPress(MotionEvent event) {
+        return false;
+    }
+
+    @Override
+    public boolean onCommitContent(Uri contentUri, String mimeType) {
         return false;
     }
 

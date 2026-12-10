@@ -168,6 +168,14 @@ public class ShareUtils {
             CharSequence coercedText = item.coerceToText(context);
             return coercedText == null || coercedText.length() == 0 ? null : coercedText.toString();
         }
+        return saveImageUriToTermuxTmp(context, uri, mimeType);
+    }
+
+    /** Save an image content URI to a file readable by the Termux shell. */
+    @Nullable
+    public static String saveImageUriToTermuxTmp(Context context, Uri uri, String mimeType) {
+        if (context == null || uri == null || mimeType == null ||
+            !mimeType.toLowerCase(Locale.ROOT).startsWith("image/")) return null;
         String extension = mimeType.equalsIgnoreCase("image/png") ? ".png"
             : mimeType.equalsIgnoreCase("image/webp") ? ".webp"
             : mimeType.equalsIgnoreCase("image/gif") ? ".gif" : ".jpg";
@@ -175,6 +183,7 @@ public class ShareUtils {
         if (!directory.isDirectory() && !directory.mkdirs()) return null;
         File image;
         try {
+            ContentResolver resolver = context.getContentResolver();
             image = File.createTempFile("clipboard-", extension, directory);
             try (InputStream input = resolver.openInputStream(uri);
                  FileOutputStream output = new FileOutputStream(image)) {
@@ -185,7 +194,7 @@ public class ShareUtils {
             }
             image.setReadable(true, true);
             return image.getAbsolutePath();
-        } catch (IOException e) {
+        } catch (Exception e) {
             Logger.logStackTraceWithMessage(LOG_TAG, "Failed to save clipboard image", e);
             return null;
         }

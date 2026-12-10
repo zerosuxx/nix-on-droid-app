@@ -4,6 +4,7 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.View;
+import android.net.Uri;
 
 import com.termux.terminal.TerminalSession;
 
@@ -61,6 +62,9 @@ public interface TerminalViewClient {
 
 
     boolean onCodePoint(int codePoint, boolean ctrlDown, TerminalSession session);
+
+    /** Handle rich content committed by an IME, such as a pasted image. */
+    boolean onCommitContent(Uri contentUri, String mimeType);
 
 
     void onEmulatorSet();
