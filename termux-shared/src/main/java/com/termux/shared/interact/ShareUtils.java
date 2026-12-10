@@ -6,6 +6,7 @@ import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.ContentResolver;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
@@ -22,6 +23,13 @@ import com.termux.shared.errors.Error;
 import com.termux.shared.android.PermissionUtils;
 
 import java.nio.charset.Charset;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.IOException;
+import java.util.Locale;
+
+import com.termux.shared.termux.TermuxConstants;
 
 import javax.annotation.Nullable;
 
@@ -128,6 +136,68 @@ public class ShareUtils {
         if (textCharSequence == null) return null;
         String textString = textCharSequence.toString();
         return !textString.isEmpty() ? textString : null;
+    }
+
+    /** Return clipboard text, or save a clipboard image in Termux's accessible tmp directory and return its path. */
+    @Nullable
+    public static String getClipboardContentForPaste(Context context) {
+        if (context == null) return null;
+        ClipboardManager clipboard = (ClipboardManager) context.getSystemService(Context.CLIPBOARD_SERVICE);
+        if (clipboard == null) return null;
+        ClipData data = clipboard.getPrimaryClip();
+        if (data == null || data.getItemCount() == 0) return null;
+        ClipData.Item item = data.getItemAt(0);
+        if (item == null) return null;
+        CharSequence text = item.getText();
+        if (text != null && text.length() > 0) return text.toString();
+
+        Uri uri = item.getUri();
+        if (uri == null) return null;
+        ContentResolver resolver = context.getContentResolver();
+        String mimeType = resolver.getType(uri);
+        if (mimeType == null && data.getDescription() != null) {
+            for (int i = 0; i < data.getDescription().getMimeTypeCount(); i++) {
+                String candidate = data.getDescription().getMimeType(i);
+                if (candidate.toLowerCase(Locale.ROOT).startsWith("image/")) {
+                    mimeType = candidate;
+                    break;
+                }
+            }
+        }
+        if (mimeType == null || !mimeType.toLowerCase(Locale.ROOT).startsWith("image/")) {
+            CharSequence coercedText = item.coerceToText(context);
+            return coercedText == null || coercedText.length() == 0 ? null : coercedText.toString();
+        }
+        return saveImageUriToTermuxTmp(context, uri, mimeType);
+    }
+
+    /** Save an image content URI to a file readable by the Termux shell. */
+    @Nullable
+    public static String saveImageUriToTermuxTmp(Context context, Uri uri, String mimeType) {
+        if (context == null || uri == null || mimeType == null ||
+            !mimeType.toLowerCase(Locale.ROOT).startsWith("image/")) return null;
+        String extension = mimeType.equalsIgnoreCase("image/png") ? ".png"
+            : mimeType.equalsIgnoreCase("image/webp") ? ".webp"
+            : mimeType.equalsIgnoreCase("image/gif") ? ".gif" : ".jpg";
+        File directory = TermuxConstants.TERMUX_TMP_PREFIX_DIR;
+        if (!directory.isDirectory() && !directory.mkdirs()) return null;
+        File image;
+        try {
+            ContentResolver resolver = context.getContentResolver();
+            image = File.createTempFile("clipboard-", extension, directory);
+            try (InputStream input = resolver.openInputStream(uri);
+                 FileOutputStream output = new FileOutputStream(image)) {
+                if (input == null) throw new IOException("Clipboard image could not be opened");
+                byte[] buffer = new byte[8192];
+                int count;
+                while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
+            }
+            image.setReadable(true, true);
+            return image.getAbsolutePath();
+        } catch (Exception e) {
+            Logger.logStackTraceWithMessage(LOG_TAG, "Failed to save clipboard image", e);
+            return null;
+        }
     }
 
     /**

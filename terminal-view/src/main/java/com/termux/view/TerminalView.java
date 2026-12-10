@@ -32,6 +32,8 @@ import android.view.autofill.AutofillValue;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
+import android.view.inputmethod.InputContentInfo;
+import android.os.Bundle;
 import android.widget.Scroller;
 
 import androidx.annotation.Nullable;
@@ -338,8 +340,42 @@ public final class TerminalView extends View {
         // Note that IME_ACTION_NONE cannot be used as that makes it impossible to input newlines using the on-screen
         // keyboard on Android TV (see https://github.com/termux/termux-app/issues/221).
         outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN;
+        if (Build.VERSION.SDK_INT >= 25) {
+            // Tell keyboards such as Gboard that this terminal can receive pasted image content.
+            outAttrs.contentMimeTypes = new String[] { "image/*" };
+        }
 
         return new BaseInputConnection(this, true) {
+
+            @Override
+            @TargetApi(25)
+            public boolean commitContent(InputContentInfo inputContentInfo, int flags, Bundle opts) {
+                if (Build.VERSION.SDK_INT < 25 || inputContentInfo == null) return false;
+                android.content.ClipDescription description = inputContentInfo.getDescription();
+                String imageMimeType = null;
+                for (int i = 0; i < description.getMimeTypeCount(); i++) {
+                    String mimeType = description.getMimeType(i);
+                    if (mimeType != null && mimeType.startsWith("image/")) {
+                        imageMimeType = mimeType;
+                        break;
+                    }
+                }
+                if (imageMimeType == null) return super.commitContent(inputContentInfo, flags, opts);
+
+                boolean permissionRequested = false;
+                try {
+                    if ((flags & InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION) != 0) {
+                        inputContentInfo.requestPermission();
+                        permissionRequested = true;
+                    }
+                    return mClient.onCommitContent(inputContentInfo.getContentUri(), imageMimeType);
+                } catch (Exception e) {
+                    mClient.logStackTraceWithMessage(LOG_TAG, "Failed to receive image content from IME", e);
+                    return false;
+                } finally {
+                    if (permissionRequested) inputContentInfo.releasePermission();
+                }
+            }
 
             @Override
             public boolean finishComposingText() {
